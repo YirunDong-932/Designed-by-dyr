@@ -83,11 +83,28 @@
   #camStatus { margin: 6px 2px 4px; }
   #barTrack { height: 5px; border-radius: 3px; background: rgba(255,255,255,.18); overflow: hidden; }
   #barFill { height: 100%; width: 16.7%; background: linear-gradient(90deg,#ff8fd0,#fff); transition: width .12s linear; }
+  .mob-break { display: none; }
+  /* 手机竖屏：控件收紧，给树让出空间 */
+  @media (orientation: portrait) {
+    #handBtn { top: 12px; font-size: 12px; padding: 7px 13px; }
+    #camBox {
+      width: 150px; right: 10px; bottom: 12px; padding: 6px;
+      font-size: 10px; line-height: 1.35; border-radius: 10px;
+    }
+    #camStatus { margin: 4px 1px 3px; }
+    #barTrack { height: 4px; }
+    #hint {
+      font-size: 10px; bottom: 10px; width: 92%;
+      line-height: 1.5; letter-spacing: 0;
+    }
+    .mob-break { display: block; }
+    .desk-sep { display: none; }
+  }
 </style>
 </head>
 <body>
 <div id="stage"><canvas id="scene" width="1600" height="900"></canvas></div>
-<div id="hint">手势：捏合缩放 · 左右移动旋转 · 握拳1秒暂停/恢复　|　触屏：双指缩放 · 拖动旋转 · 双击重置</div>
+<div id="hint">手势：捏合缩放 · 左右移动旋转 · 握拳1秒暂停/恢复<span class="desk-sep">　|　</span><br class="mob-break">触屏：双指缩放 · 拖动旋转 · 双击重置</div>
 <button id="handBtn">✋ 开启手势控制（摄像头）</button>
 <div id="camBox">
   <div id="camWrap">
@@ -108,7 +125,10 @@
 const SIGNATURE = "Designed by DYR for HSY";
 
 // ---------- 全局参数 ----------
-const WIDTH = 1600, HEIGHT = 900;
+// 画布逻辑尺寸随屏幕方向切换：横屏 1600x900，竖屏 760x1180（避免 16:9 在竖屏缩成一条）
+let WIDTH = 1600, HEIGHT = 900;
+const LANDSCAPE = { w: 1600, h: 900 };
+const PORTRAIT  = { w: 760,  h: 1180 };
 const FOLIAGE_POINTS  = 50000;
 const RIBBON_POINTS   = 14000;   // 蓝、红各 7000
 const ORNAMENT_POINTS = 180;
@@ -235,8 +255,31 @@ for (let n = 0; n < SNOW2D_POINTS; n++) {
 // ---------- 画布与像素缓冲 ----------
 const canvas = document.getElementById("scene");
 const ctx = canvas.getContext("2d", { alpha: false });
-const imgData = ctx.createImageData(WIDTH, HEIGHT);
-const pixels = new Uint32Array(imgData.data.buffer);
+let imgData = ctx.createImageData(WIDTH, HEIGHT);
+let pixels = new Uint32Array(imgData.data.buffer);
+let focal = HEIGHT * 0.63;
+// 竖屏额外放大系数：把树撑满竖屏宽度，避免只见一个小点
+let viewScale = 1;
+
+// 竖屏时树画在偏上位置，下方留出文字/摄像头小窗空间
+function centerY() {
+  return WIDTH > HEIGHT ? HEIGHT / 2 : HEIGHT * 0.37;
+}
+function applyOrientation() {
+  const portrait = window.innerHeight > window.innerWidth * 1.05;
+  const dim = portrait ? PORTRAIT : LANDSCAPE;
+  WIDTH = dim.w;
+  HEIGHT = dim.h;
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
+  focal = HEIGHT * 0.63;
+  viewScale = portrait ? 0.72 : 1;   // 竖屏：整棵树完整放进窄屏
+  imgData = ctx.createImageData(WIDTH, HEIGHT);
+  pixels = new Uint32Array(imgData.data.buffer);
+}
+applyOrientation();
+window.addEventListener("resize", applyOrientation);
+window.addEventListener("orientationchange", applyOrientation);
 
 function circleOffsets(r) {
   const a = [];
@@ -275,7 +318,6 @@ const cursor = new Int32Array(NBINS);
 const order = new Int32Array(TOTAL_POINTS);
 
 const cp = Math.cos(PITCH), sp = Math.sin(PITCH);
-const focal = HEIGHT * 0.63;
 let angle = 0;
 let zoom = 1;
 let lastTime = 0;
@@ -297,8 +339,8 @@ function projectPoint(x, y, z) {
   const zp = y * sp + zz * cp + CAM_DIST;
   if (zp <= 0.1) return null;
   const yp = yp0 - CAM_HEIGHT;
-  const f = (focal * zoom) / zp;
-  return { sx: WIDTH / 2 + xz * f, sy: HEIGHT / 2 - yp * f, f: f, zp: zp };
+  const f = (focal * zoom * viewScale) / zp;
+  return { sx: WIDTH / 2 + xz * f, sy: centerY() - yp * f, f: f, zp: zp };
 }
 
 // ---------- 手势 / 鼠标交互 ----------
@@ -636,9 +678,9 @@ function drawPoints() {
     const zp = y * sp + zz * cp + CAM_DIST;
     if (zp <= 0.1) { binArr[i] = 255; continue; }
     const yp = yp0 - CAM_HEIGHT;
-    const f = (focal * zoom) / zp;
+    const f = (focal * zoom * viewScale) / zp;
     const sx = (WIDTH / 2 + xz * f) | 0;
-    const sy = (HEIGHT / 2 - yp * f) | 0;
+    const sy = (centerY() - yp * f) | 0;
     let s = 3.6 - zp * 0.13;
     if (s < 1) s = 1;
     let size = s | 0;
@@ -837,23 +879,30 @@ function drawText() {
   ctx.save();
   ctx.textBaseline = "alphabetic";
   const title = "Merry Christmas";
+  const portrait = WIDTH <= HEIGHT;
+  // 横屏放左侧中部；竖屏放树下方、水平居中
+  const tx = portrait ? 28 : 46;
+  const ty = portrait ? HEIGHT * 0.79 : HEIGHT / 3;
+  const titleSize = portrait ? 38 : 52;
+  const sigSize = portrait ? 15 : 19;
+  ctx.font = `italic 500 ${titleSize}px "Cormorant Garamond", "Palatino Linotype", "Book Antiqua", serif`;
+  const titleW = Array.from(title).reduce(
+    (w, ch) => w + ctx.measureText(ch).width + 1.2, 0) - 1.2;
+  const lineX = portrait ? (WIDTH - titleW) / 2 : tx;
 
   // 文字后方淡淡光晕，让画面柔和一些
   ctx.save();
   ctx.globalCompositeOperation = "screen";
-  const glow = ctx.createRadialGradient(190, HEIGHT / 3 - 10, 0,
-    190, HEIGHT / 3 - 10, 320);
+  const glow = ctx.createRadialGradient(lineX + titleW / 2, ty - 10, 0,
+    lineX + titleW / 2, ty - 10, titleW * 0.8);
   glow.addColorStop(0, "rgba(150,110,180,.16)");
   glow.addColorStop(1, "rgba(150,110,180,0)");
   ctx.fillStyle = glow;
-  ctx.fillRect(0, HEIGHT / 3 - 180, 520, 300);
+  ctx.fillRect(lineX - 60, ty - titleSize * 1.6, titleW + 120, titleSize * 3.2);
   ctx.restore();
 
   // 标题：暖色渐变 + 轻微暖色辉光
-  ctx.font = 'italic 500 52px "Cormorant Garamond", "Palatino Linotype", "Book Antiqua", serif';
-  const titleW = Array.from(title).reduce(
-    (w, ch) => w + ctx.measureText(ch).width + 1.2, 0) - 1.2;
-  const textGrad = ctx.createLinearGradient(46, 0, 46 + titleW, 0);
+  const textGrad = ctx.createLinearGradient(lineX, 0, lineX + titleW, 0);
   textGrad.addColorStop(0, "rgba(255,250,240,.98)");
   textGrad.addColorStop(0.55, "rgba(255,238,212,.96)");
   textGrad.addColorStop(1, "rgba(255,214,166,.94)");
@@ -861,21 +910,21 @@ function drawText() {
   ctx.shadowColor = "rgba(255,190,130,.30)";
   ctx.shadowBlur = 10;
   ctx.shadowOffsetY = 0;
-  drawSpacedText(title, 46, HEIGHT / 3, 1.2);
+  drawSpacedText(title, lineX, ty, 1.2);
 
   // 两端渐隐的淡金细线，中间一颗小星点
   ctx.shadowBlur = 0;
-  const lineGrad = ctx.createLinearGradient(46, 0, 46 + titleW, 0);
+  const lineGrad = ctx.createLinearGradient(lineX, 0, lineX + titleW, 0);
   lineGrad.addColorStop(0, "rgba(255,210,120,0)");
   lineGrad.addColorStop(0.5, "rgba(255,210,120,.5)");
   lineGrad.addColorStop(1, "rgba(255,210,120,0)");
   ctx.strokeStyle = lineGrad;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(46, HEIGHT / 3 + 18);
-  ctx.lineTo(46 + titleW, HEIGHT / 3 + 18);
+  ctx.moveTo(lineX, ty + 18);
+  ctx.lineTo(lineX + titleW, ty + 18);
   ctx.stroke();
-  const sx = 46 + titleW / 2, sy = HEIGHT / 3 + 18;
+  const sx = lineX + titleW / 2, sy = ty + 18;
   ctx.fillStyle = "rgba(255,222,160,.75)";
   ctx.beginPath();
   ctx.moveTo(sx, sy - 4);
@@ -886,9 +935,15 @@ function drawText() {
   ctx.fill();
 
   // 署名也换成同款斜体，和标题呼应
-  ctx.font = 'italic 500 19px "Cormorant Garamond", "Palatino Linotype", "Book Antiqua", serif';
+  ctx.font = `italic 500 ${sigSize}px "Cormorant Garamond", "Palatino Linotype", "Book Antiqua", serif`;
   ctx.fillStyle = "rgba(255,224,178,.86)";
-  drawSpacedText(SIGNATURE, 46, HEIGHT / 3 + 50, 1.6);
+  if (portrait) {
+    const sw = Array.from(SIGNATURE).reduce(
+      (w, ch) => w + ctx.measureText(ch).width + 1.6, 0) - 1.6;
+    drawSpacedText(SIGNATURE, (WIDTH - sw) / 2, ty + 50, 1.6);
+  } else {
+    drawSpacedText(SIGNATURE, tx, ty + 50, 1.6);
+  }
   ctx.restore();
 }
 

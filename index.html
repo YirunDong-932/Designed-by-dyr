@@ -361,6 +361,7 @@ let firstResultAt = 0;
 let handPaused = false;      // 握拳手势暂停/恢复手势控制
 let fistSince = 0;
 let fistLock = false;
+let lastSendError = "";   // 记录模型推理的真实报错，便于线上诊断
 
 const handBtn = document.getElementById("handBtn");
 const camBox = document.getElementById("camBox");
@@ -529,17 +530,40 @@ async function startHandControl() {
     handBtn.textContent = "加载模型中…";
 
     const LOCAL_BASE = "./vendor/hands/";
-    const CDN_BASE = "https://unpkg.com/@mediapipe/hands@0.4.1675469240/";
-    let base = LOCAL_BASE;
-    try {
-      const probe = await withTimeout(fetch(LOCAL_BASE + "hands.js", { method: "HEAD" }), 8000, "本地模型探测");
-      if (!probe.ok) base = CDN_BASE;
-    } catch (e) { base = CDN_BASE; }
+    // 线上优先阿里国内镜像：实测 5.9MB 模型 0.7s，而 GitHub Pages 在国内 40s 仍下不完
+    const MIRROR_BASE = "https://registry.npmmirror.com/@mediapipe/hands/0.4.1675469240/files/";
+    const isLocalFile = location.protocol === "file:" ||
+      location.hostname === "localhost" || location.hostname === "127.0.0.1";
+    // 本地双击打开 → 用随项目附带的本地模型（离线可用）；线上部署 → 直接用国内镜像
+    let base = isLocalFile ? LOCAL_BASE : MIRROR_BASE;
+    if (!isLocalFile) {
+      // 线上若阿里镜像不可达，再退回 unpkg
+      try {
+        const probe = await withTimeout(fetch(MIRROR_BASE + "hands.js", { method: "HEAD" }), 6000, "镜像探测");
+        if (!probe.ok) base = "https://unpkg.com/@mediapipe/hands@0.4.1675469240/";
+      } catch (e) { base = "https://unpkg.com/@mediapipe/hands@0.4.1675469240/"; }
+    }
 
     if (typeof Hands === "undefined") {
       await withTimeout(loadScript(base + "hands.js"), 20000, "识别脚本加载");
     }
-    const hands = new Hands({ locateFile: file => base + file });
+    // 本地模式：逐个确认文件齐全，缺哪个单独走镜像，避免旧手机需要非 SIMD 版时卡死
+    const localOK = {};
+    if (base === LOCAL_BASE) {
+      await Promise.all([
+        "hands.binarypb",
+        "hands_solution_packed_assets.data",
+        "hands_solution_simd_wasm_bin.wasm",
+        "hands_solution_wasm_bin.wasm"
+      ].map(async name => {
+        try { const r = await fetch(LOCAL_BASE + name, { method: "HEAD" }); localOK[name] = r.ok; }
+        catch (e) { localOK[name] = false; }
+      }));
+    }
+    const hands = new Hands({ locateFile: file => {
+      if (base !== LOCAL_BASE) return base + file;
+      return localOK[file] === false ? MIRROR_BASE + file : LOCAL_BASE + file;
+    }});
     hands.setOptions({
       maxNumHands: 1,
       modelComplexity: 0,
@@ -562,20 +586,28 @@ async function startHandControl() {
     camStatus.textContent = "④ 模型首次初始化中（约几秒，不阻塞画面）…";
     handBtn.textContent = "初始化模型中…";
     firstResultAt = 0;
+    lastSendError = "";
     handStreaming = true;
 
     async function pump() {
       if (!handStreaming) return;
-      try { await hands.send({ image: cam }); } catch (e) { /* 忽略偶发帧错误 */ }
+      try { await hands.send({ image: cam }); }
+      catch (e) {
+        const msg = e && (e.message || e.name) ? String(e.message || e.name) : String(e);
+        if (msg && msg !== lastSendError) lastSendError = msg;
+      }
       requestAnimationFrame(pump);
     }
     pump();
 
+    // 12 秒还没结果就先把真实错误亮出来，不再只显示笼统提示
     setTimeout(() => {
       if (handStreaming && !firstResultAt) {
-        camStatus.textContent = "模型无响应：摄像头画面正常但识别没有返回，建议换 Chrome 打开或检查显卡/WebGL";
+        camStatus.textContent = lastSendError
+          ? "模型报错：" + lastSendError.slice(0, 120)
+          : "模型仍在初始化…（若长时间不动，可能是本机不支持 WASM/WEBGL）";
       }
-    }, 30000);
+    }, 12000);
   } catch (err) {
     if (cam.srcObject) {
       cam.srcObject.getTracks().forEach(t => t.stop());
